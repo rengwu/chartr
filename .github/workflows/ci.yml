@@ -73,7 +73,7 @@ jobs:
 
       - name: Test forwarded X11 input-method events
         if: runner.os == 'Linux'
-        run: cargo test -p gpui_linux --lib xim_preserves_native_and_forwarded --locked
+        run: cargo test -p gpui_linux --lib xim_ --locked
 
       - name: Test GTK webview scaling and lifecycle
         if: runner.os == 'Linux'
