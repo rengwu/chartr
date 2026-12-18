@@ -1,7 +1,7 @@
 ---
 title: Terminal interaction and search
 section: Features
-updated: 2026-11-07
+updated: 2026-12-17
 basis: Source-reviewed migration baseline
 ---
 # Terminal interaction and search
@@ -100,6 +100,11 @@ setup first; use actual UI entry points and observe underlying state where relev
 2. Run less or another installed alternate-screen TUI. Exercise wheel/trackpad, keys, mouse and resize; expect input to reach the TUI without duplicate delivery.
 3. Check multiline input, word movement, IME, file drag/paste, hyperlink actions and BEL indication using the acceptance matrix.
 4. Change terminal font size, detach/reopen and repeat in standalone and split panes. Capture visible results and session identity, not screenshots alone.
+5. On Linux with an X11 input method connected, run `cat -v` and press Escape,
+   Enter, Ctrl+[, Enter. Expect two lines containing `^[` in the output, one per
+   key. Open terminal search and press Escape, then Enter. Expect search to close
+   and an empty line in `cat`. With IME preedit active, verify Escape cancels
+   composition without sending a byte. See [issue #14](https://github.com/rengwu/chartr/issues/14).
 
 Preserve the selected scenario's logs/screenshots/file observations and exact
 build identity before [cleanup](../verification/setup.md#cleanup). Record a fresh

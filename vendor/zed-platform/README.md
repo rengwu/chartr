@@ -27,6 +27,8 @@ chartr patches the native platform and presentation seams:
   Wayland backend already supports anchored popups. Its XIM callback also masks
   X11's synthetic-event flag so keys forwarded by embedded plugins are not
   dropped when the input method returns them to the application.
+  Outside active XIM composition, plain Escape goes directly to GPUI so
+  the focused terminal or dialog receives it even if XIM would consume it.
 - `ui` lets a content-sized popup override `ContextMenu`'s normal 75%-of-window
   maximum height and hosts button tooltips in passive native child windows so
   they can appear above webviews. Tooltip creation is cancelled on dismissal

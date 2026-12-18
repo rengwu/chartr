@@ -1438,21 +1438,28 @@ impl X11Client {
 
     fn xim_handle_event(&self, event: Event) -> Option<()> {
         match event {
-            Event::KeyPress(event) | Event::KeyRelease(event) => {
+            Event::KeyPress(key) | Event::KeyRelease(key) => {
                 let mut state = self.0.borrow_mut();
-                state.pre_key_char_down = Some(keystroke_from_xkb(
+                let stroke = keystroke_from_xkb(
                     &state.xkb,
-                    state.modifiers,
-                    event.detail.into(),
-                ));
+                    modifiers_from_state(key.state),
+                    key.detail.into(),
+                );
+                // An idle XIM can consume Escape without forwarding a key or
+                // committing text. Let the focused view handle it exactly once.
+                if bypass_xim_for_escape(&stroke, state.composing) {
+                    drop(state);
+                    return self.handle_event(event);
+                }
+                state.pre_key_char_down = Some(stroke);
                 let (mut ximc, mut xim_handler) = state.take_xim()?;
                 drop(state);
-                xim_handler.window = event.event;
+                xim_handler.window = key.event;
                 ximc.forward_event(
                     xim_handler.im_id,
                     xim_handler.ic_id,
                     xim::ForwardEventFlag::empty(),
-                    &event,
+                    &key,
                 )
                 .context("X11: Failed to forward XIM event")
                 .log_err();
@@ -2789,6 +2796,10 @@ fn valid_scale_factor(scale_factor: f32) -> bool {
     scale_factor.is_sign_positive() && scale_factor.is_normal()
 }
 
+fn bypass_xim_for_escape(stroke: &Keystroke, composing: bool) -> bool {
+    !composing && stroke.key == "escape" && stroke.modifiers == gpui::Modifiers::none()
+}
+
 #[inline]
 fn xkb_state_for_key_event(xkb: &xkbc::State, event_state: xproto::KeyButMask) -> xkbc::State {
     let keymap = xkb.get_keymap();
@@ -2860,6 +2871,30 @@ mod tests {
         }
 
         panic!("test keymap should support a non-locked secondary layout");
+    }
+
+    #[test]
+    fn xim_routes_plain_escape_directly_only_outside_composition() {
+        let keymap = test_keymap("us");
+        let state = xkbc::State::new(&keymap);
+        let stroke = |name: &str, mask| {
+            keystroke_from_xkb(
+                &state,
+                modifiers_from_state(mask),
+                keymap.key_by_name(name).unwrap(),
+            )
+        };
+        let escape = stroke("ESC", xproto::KeyButMask::default());
+        assert!(bypass_xim_for_escape(&escape, false));
+        assert!(!bypass_xim_for_escape(&escape, true));
+        assert!(!bypass_xim_for_escape(
+            &stroke("ESC", xproto::KeyButMask::SHIFT),
+            false
+        ));
+        assert!(!bypass_xim_for_escape(
+            &stroke("AC01", xproto::KeyButMask::default()),
+            false
+        ));
     }
 
     #[test]

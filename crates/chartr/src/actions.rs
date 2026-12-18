@@ -213,6 +213,26 @@ mod tests {
     }
 
     #[gpui::test]
+    fn escape_follows_terminal_or_search_focus(cx: &mut TestAppContext) {
+        cx.update(|cx| {
+            init(&KeymapStore::bare(), cx);
+            let keymap = cx.key_bindings();
+            let keymap = keymap.borrow();
+            let escape = [Keystroke::parse("escape").unwrap()];
+            for (context, expected) in [
+                ("Terminal", &terminal_send_keystroke("escape") as &dyn gpui::Action),
+                ("chartrTerminalSearch", &terminal_search::Close),
+            ] {
+                let contexts =
+                    [KeyContext::parse("chartr").unwrap(), KeyContext::parse(context).unwrap()];
+                let (matches, pending) = keymap.bindings_for_input(&escape, &contexts);
+                assert!(!pending, "{context}");
+                assert!(matches[0].action().partial_eq(expected), "{context}");
+            }
+        });
+    }
+
+    #[gpui::test]
     fn unbound_action_can_be_bound_cleared_and_rebound_live(cx: &mut TestAppContext) {
         cx.update(|cx| {
             let action = KeymapAction::NewFreeTerminal;
