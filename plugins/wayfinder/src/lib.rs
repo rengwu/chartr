@@ -30,7 +30,15 @@ pub enum Action {
     #[serde(rename = "wayfinder.focus")]
     Focus { slug: String, ticket: u32 },
     #[serde(rename = "wayfinder.open")]
-    Open { slug: String, ticket: Option<u32>, target: Option<String> },
+    Open {
+        #[serde(flatten)]
+        link: Link,
+    },
+    #[serde(rename = "wayfinder.read")]
+    Read {
+        #[serde(flatten)]
+        link: Link,
+    },
     #[serde(rename = "wayfinder.settings")]
     Settings { provider: String },
 }
@@ -42,6 +50,16 @@ pub struct Selection {
     method: Option<String>,
     #[serde(default)]
     note: String,
+}
+
+/// A link and the file holding it: the document at the project path `from`, else
+/// the ticket, else the map. Without a target it names that file itself.
+#[derive(Deserialize)]
+pub struct Link {
+    slug: String,
+    ticket: Option<u32>,
+    from: Option<String>,
+    target: Option<String>,
 }
 
 struct Preview {
@@ -80,6 +98,25 @@ impl Bridge {
         cx.background_executor()
             .spawn(async move { model::discover(&root).map_err(|error| format!("{error:#}")) })
             .await
+    }
+
+    /// The file holding the link, and the map's assets folder when the link is one
+    /// of the ticket's listed assets.
+    async fn link_base(
+        &self,
+        link: &Link,
+        cx: &AsyncApp,
+    ) -> Result<(PathBuf, Option<PathBuf>), String> {
+        if let Some(from) = &link.from {
+            return Ok((self.root()?.join(from), None));
+        }
+        let map = find_map(self.maps(cx).await?, &link.slug)?;
+        let Some(number) = link.ticket else {
+            return Ok((map.directory.join("map.md"), None));
+        };
+        let ticket = map.ticket(number).ok_or("The ticket was removed.")?;
+        let listed = link.target.as_ref().is_some_and(|target| ticket.assets.contains(target));
+        Ok((ticket.path.clone(), listed.then(|| map.directory.join("assets"))))
     }
 
     async fn skills(&self, cx: &mut AsyncApp) -> Result<SkillCatalog, String> {
@@ -222,24 +259,22 @@ impl Bridge {
                     .map_err(|error| error.to_string())?;
                 Ok(json!(true))
             }
-            Action::Open { slug, ticket, target } => {
-                let map = find_map(self.maps(cx).await?, &slug)?;
-                let mut assets = None;
-                let base = match ticket {
-                    Some(number) => {
-                        let ticket = map.ticket(number).ok_or("The ticket was removed.")?;
-                        if target.as_ref().is_some_and(|target| ticket.assets.contains(target)) {
-                            assets = Some(map.directory.join("assets"));
-                        }
-                        ticket.path.clone()
-                    }
-                    None => map.directory.join("map.md"),
-                };
+            Action::Read { link } => {
+                let (base, assets) = self.link_base(&link, cx).await?;
+                let root = self.root()?;
+                cx.background_executor()
+                    .spawn(async move {
+                        read_document(&root, &base, assets.as_deref(), link.target.as_deref())
+                    })
+                    .await
+            }
+            Action::Open { link } => {
+                let (base, assets) = self.link_base(&link, cx).await?;
                 let root = self.root()?;
                 let url = cx
                     .background_executor()
                     .spawn(async move {
-                        open_target(&root, &base, assets.as_deref(), target.as_deref())
+                        open_target(&root, &base, assets.as_deref(), link.target.as_deref())
                     })
                     .await?;
                 if !alive() {
@@ -368,8 +403,71 @@ fn map_json(map: &model::Map) -> Value {
 /// Markdown is data, never executable web content. Raw HTML is shown as text;
 /// images are links (no external fetches), and the UI brokers link activation.
 fn markdown(source: &str) -> String {
-    use pulldown_cmark::{Event, Options, Parser, Tag, TagEnd, html};
-    let events = Parser::new_ext(
+    let mut html = String::new();
+    pulldown_cmark::html::push_html(&mut html, safe_events(source));
+    html
+}
+
+/// A whole Markdown file: frontmatter as code, and headings a link can jump to.
+fn document(source: &str) -> String {
+    use pulldown_cmark::{CodeBlockKind, Event, Tag, TagEnd, html};
+    let lines: Vec<_> = source.lines().collect();
+    let (fields, end) = model::frontmatter(source);
+    // Without fields the first `---` is a rule, not frontmatter.
+    let end = if fields.is_empty() { 0 } else { end };
+    let body = lines[end..].join("\n");
+    let mut events = Vec::new();
+    if end > 0 {
+        events.extend([
+            Event::Start(Tag::CodeBlock(CodeBlockKind::Fenced("yaml".into()))),
+            Event::Text(lines[1..end - 1].join("\n").into()),
+            Event::End(TagEnd::CodeBlock),
+        ]);
+    }
+    events.extend(safe_events(&body));
+    let mut seen = std::collections::HashMap::<String, usize>::new();
+    for start in 0..events.len() {
+        if !matches!(events[start], Event::Start(Tag::Heading { .. })) {
+            continue;
+        }
+        let text: String = events[start..]
+            .iter()
+            .take_while(|event| !matches!(event, Event::End(TagEnd::Heading(_))))
+            .filter_map(|event| match event {
+                Event::Text(text) | Event::Code(text) => Some(text.as_ref()),
+                _ => None,
+            })
+            .collect();
+        let mut anchor = anchor(&text);
+        let repeats = seen.entry(anchor.clone()).or_default();
+        if *repeats > 0 {
+            anchor = format!("{anchor}-{repeats}");
+        }
+        *repeats += 1;
+        if let Event::Start(Tag::Heading { id, .. }) = &mut events[start] {
+            // Prefixed so that no heading takes the ID of a control in the pane.
+            *id = Some(format!("section-{anchor}").into());
+        }
+    }
+    let mut html = String::new();
+    html::push_html(&mut html, events.into_iter());
+    html
+}
+
+/// GitHub's heading anchors, which are what authors link to.
+fn anchor(heading: &str) -> String {
+    heading
+        .trim()
+        .to_lowercase()
+        .chars()
+        .filter(|c| c.is_alphanumeric() || matches!(c, ' ' | '-' | '_'))
+        .map(|c| if c == ' ' { '-' } else { c })
+        .collect()
+}
+
+fn safe_events(source: &str) -> impl Iterator<Item = pulldown_cmark::Event<'_>> {
+    use pulldown_cmark::{Event, Options, Parser, Tag, TagEnd};
+    Parser::new_ext(
         source,
         Options::ENABLE_TABLES | Options::ENABLE_STRIKETHROUGH | Options::ENABLE_TASKLISTS,
     )
@@ -384,10 +482,7 @@ fn markdown(source: &str) -> String {
         }),
         Event::End(TagEnd::Image) => Event::End(TagEnd::Link),
         event => event,
-    });
-    let mut html = String::new();
-    html::push_html(&mut html, events);
-    html
+    })
 }
 
 fn allowed_link(link: &str) -> bool {
@@ -395,6 +490,25 @@ fn allowed_link(link: &str) -> bool {
         && !link.starts_with("//")
         && (!link.contains(':')
             || url::Url::parse(link).is_ok_and(|u| matches!(u.scheme(), "http" | "https")))
+}
+
+fn read_document(
+    root: &Path,
+    base: &Path,
+    assets: Option<&Path>,
+    target: Option<&str>,
+) -> Result<Value, String> {
+    let root = root.canonicalize().map_err(|error| error.to_string())?;
+    let path = project_file(&root, base, assets, target)?;
+    if !path
+        .extension()
+        .is_some_and(|e| e.eq_ignore_ascii_case("md") || e.eq_ignore_ascii_case("markdown"))
+    {
+        return Err("Only Markdown files can be read here.".into());
+    }
+    let text = model::read_contained(&root, &path).map_err(|error| format!("{error:#}"))?;
+    let path = path.strip_prefix(&root).ok().and_then(Path::to_str).ok_or("Invalid file path.")?;
+    Ok(json!({ "path": path, "html": document(&text) }))
 }
 
 /// `assets` is the map's assets folder when `target` is one of the ticket's listed
@@ -414,6 +528,17 @@ fn open_target(
         }
     }
     let root = root.canonicalize().map_err(|error| error.to_string())?;
+    let path = project_file(&root, base, assets, target)?;
+    url::Url::from_file_path(path).map(String::from).map_err(|_| "Invalid file path.".into())
+}
+
+/// The existing file inside `root` that a link names. `root` must be canonical.
+fn project_file(
+    root: &Path,
+    base: &Path,
+    assets: Option<&Path>,
+    target: Option<&str>,
+) -> Result<PathBuf, String> {
     let path = match target {
         Some(target) => {
             let target = target.split('#').next().unwrap_or_default();
@@ -430,8 +555,8 @@ fn open_target(
     }
     .canonicalize()
     .map_err(|error| error.to_string())?;
-    if !path.starts_with(&root) || !path.is_file() {
+    if !path.starts_with(root) || !path.is_file() {
         return Err("The file must be inside this space.".into());
     }
-    url::Url::from_file_path(path).map(String::from).map_err(|_| "Invalid file path.".into())
+    Ok(path)
 }

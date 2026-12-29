@@ -26,6 +26,13 @@ Closing details preserves the camera. Use **F** or the recenter control to fit,
 left/right arrows to select tickets, and Escape to close details or return to
 the picker while the map is focused.
 
+Links to Markdown files, in the asset list or in ticket and map text, open in a
+window over the map, whatever the system's default Markdown app is. Links inside
+it open in the same window with a **Back** button, section links jump to their
+heading, and the file refreshes when it changes on disk. **Open file** hands it to
+the system's default app; Escape closes the window. Other files and web links
+open in their usual app.
+
 Files refresh every two seconds without resetting the camera, scroll position or
 operator note. Status-only updates do not change star geometry. Cameras are
 remembered when changing maps inside the open pane, but are not persisted across
