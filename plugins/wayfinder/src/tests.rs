@@ -336,12 +336,12 @@ fn links_can_open_only_http_or_files_inside_this_space() {
     let root = fixture();
     let base = root.path().join(".plan/maps/design/map.md");
     assert!(
-        open_target(root.path(), &base, Some("tickets/01-question.md"))
+        open_target(root.path(), &base, None, Some("tickets/01-question.md"))
             .unwrap()
             .starts_with("file:")
     );
     assert_eq!(
-        open_target(root.path(), &base, Some("https://example.com/path")).unwrap(),
+        open_target(root.path(), &base, None, Some("https://example.com/path")).unwrap(),
         "https://example.com/path"
     );
     for target in [
@@ -350,11 +350,54 @@ fn links_can_open_only_http_or_files_inside_this_space() {
         "//example.com",
         "../../../../../../etc/passwd",
     ] {
-        assert!(open_target(root.path(), &base, Some(target)).is_err());
+        assert!(open_target(root.path(), &base, None, Some(target)).is_err());
     }
     let outside = tempfile::NamedTempFile::new().unwrap();
     std::os::unix::fs::symlink(outside.path(), base.parent().unwrap().join("escape")).unwrap();
-    assert!(open_target(root.path(), &base, Some("escape")).is_err());
+    assert!(open_target(root.path(), &base, None, Some("escape")).is_err());
+}
+
+#[gpui::test]
+async fn listed_assets_open_from_the_maps_assets_folder(cx: &mut TestAppContext) {
+    let root = fixture();
+    let dir = root.path().join(".plan/maps/design");
+    fs::create_dir_all(dir.join("assets")).unwrap();
+    for file in ["assets/spec.md", "assets/both.md", "tickets/both.md", "tickets/notes.md"] {
+        fs::write(dir.join(file), "# File\n").unwrap();
+    }
+    let ticket = dir.join("tickets/01-question.md");
+    let source = fs::read_to_string(&ticket).unwrap();
+    fs::write(
+        &ticket,
+        source.replace(
+            "blocked_by: []",
+            "blocked_by: []\nassets: [spec.md, ../assets/spec.md, both.md, notes.md, gone.md]",
+        ),
+    )
+    .unwrap();
+    let mut bridge = Bridge::new(context(root.path(), |_| Ok(())));
+    let window = window(cx);
+    let app = cx.clone();
+    let cx = &mut cx.to_async();
+    let open = |target: &str| Action::Open {
+        slug: "design".into(),
+        ticket: Some(1),
+        target: Some(target.into()),
+    };
+    for (target, file) in [
+        ("spec.md", "assets/spec.md"),
+        ("../assets/spec.md", "assets/spec.md"),
+        ("both.md", "assets/both.md"),
+        ("notes.md", "tickets/notes.md"),
+    ] {
+        bridge.handle(open(target), "document", window, || true, cx).await.unwrap();
+        let opened = app.opened_url().unwrap();
+        assert!(opened.ends_with(&format!("/design/{file}")), "{target} opened {opened}");
+    }
+    // A link in the ticket's text keeps resolving from the ticket's own folder.
+    for target in ["gone.md", "assets/spec.md"] {
+        assert!(bridge.handle(open(target), "document", window, || true, cx).await.is_err());
+    }
 }
 
 #[test]

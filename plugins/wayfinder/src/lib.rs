@@ -224,16 +224,23 @@ impl Bridge {
             }
             Action::Open { slug, ticket, target } => {
                 let map = find_map(self.maps(cx).await?, &slug)?;
+                let mut assets = None;
                 let base = match ticket {
                     Some(number) => {
-                        map.ticket(number).ok_or("The ticket was removed.")?.path.clone()
+                        let ticket = map.ticket(number).ok_or("The ticket was removed.")?;
+                        if target.as_ref().is_some_and(|target| ticket.assets.contains(target)) {
+                            assets = Some(map.directory.join("assets"));
+                        }
+                        ticket.path.clone()
                     }
                     None => map.directory.join("map.md"),
                 };
                 let root = self.root()?;
                 let url = cx
                     .background_executor()
-                    .spawn(async move { open_target(&root, &base, target.as_deref()) })
+                    .spawn(async move {
+                        open_target(&root, &base, assets.as_deref(), target.as_deref())
+                    })
                     .await?;
                 if !alive() {
                     return Err("Wayfinder was closed.".into());
@@ -390,7 +397,14 @@ fn allowed_link(link: &str) -> bool {
             || url::Url::parse(link).is_ok_and(|u| matches!(u.scheme(), "http" | "https")))
 }
 
-fn open_target(root: &Path, base: &Path, target: Option<&str>) -> Result<String, String> {
+/// `assets` is the map's assets folder when `target` is one of the ticket's listed
+/// assets. The map format puts them there; a path relative to the ticket also works.
+fn open_target(
+    root: &Path,
+    base: &Path,
+    assets: Option<&Path>,
+    target: Option<&str>,
+) -> Result<String, String> {
     if let Some(target) = target {
         if !allowed_link(target) {
             return Err("Only project files and HTTP(S) links can be opened.".into());
@@ -406,7 +420,11 @@ fn open_target(root: &Path, base: &Path, target: Option<&str>) -> Result<String,
             let target = percent_encoding::percent_decode_str(target)
                 .decode_utf8()
                 .map_err(|error| error.to_string())?;
-            base.parent().ok_or("Missing file directory")?.join(target.as_ref())
+            let folder = base.parent().ok_or("Missing file directory")?;
+            assets
+                .map(|assets| assets.join(target.as_ref()))
+                .filter(|path| path.is_file())
+                .unwrap_or_else(|| folder.join(target.as_ref()))
         }
         None => base.to_owned(),
     }
