@@ -1,7 +1,7 @@
 ---
 title: Wayfinder maps, launch and claim recovery
 section: Features
-updated: 2026-10-05
+updated: 2026-12-29
 basis: Source-reviewed migration baseline
 ---
 # Wayfinder maps, launch and claim recovery
@@ -34,6 +34,7 @@ stateful recipes. Related areas are linked from the [feature index](index.md).
 - Browsing can work with empty registries, but the pane requires enabled providers. Launch also requires configured agent/method prerequisites.
 - Review includes source provenance and current ticket context; launch rechecks disk state and writes a real session claim before prompt delivery. One claimed ticket per space is allowed.
 - Release confirmation names the claim and refuses stale replacement claims; releasing never terminates the running agent. Failed delivery releases only its own claim.
+- Markdown links and assets open in a window over the map, independent of the system's default app. It follows links with Back, jumps to sections, refreshes from disk, and closes with Escape. Other files still open in the system.
 - Map geometry and camera remain stable on status refresh; responsive details, keyboard navigation and reduced-motion behavior belong to the web UI. Jstack does not replace this product format.
 
 ## Verification recipe
@@ -46,6 +47,7 @@ setup first; use actual UI entry points and observe underlying state where relev
 3. Review a ready ticket with a harmless configured agent. Expect source/method provenance and an on-disk claimed_by before actual prompt delivery.
 4. End the disposable session, open Release claim, cancel, then confirm. Expect cancel preservation and valid release restoring readiness.
 5. Change the claim externally while confirmation is open; expect refusal preserving the newer claim. Disable a required provider and check pane/catalog unavailability.
+6. Open a Markdown asset, follow a link to a section of another file, go Back, then edit the open file. Expect the reading position kept and the edit shown within a few seconds. Repeat with a different system default Markdown app; expect no change.
 
 Preserve the selected scenario's logs/screenshots/file observations and exact
 build identity before [cleanup](../verification/setup.md#cleanup). Record a fresh

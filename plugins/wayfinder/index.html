@@ -178,6 +178,39 @@
         </div>
         <span id="map-count"></span>
       </footer>
+      <dialog id="file-dialog" aria-labelledby="file-title">
+        <header>
+          <button
+            id="file-back"
+            class="icon-button text-button"
+            title="Back to the previous file"
+            aria-label="Back to the previous file"
+          >
+            <svg class="icon" aria-hidden="true">
+              <use href="icons/ui.svg#ArrowLeft02Icon"></use>
+            </svg>
+          </button>
+          <h2 id="file-title"></h2>
+          <button id="file-open" class="text-button">
+            <span>Open file</span>
+            <svg class="icon" aria-hidden="true">
+              <use href="icons/ui.svg#ArrowUpRight01Icon"></use>
+            </svg>
+          </button>
+          <button
+            id="close-file"
+            class="icon-button text-button"
+            title="Close file (Escape)"
+            aria-label="Close file"
+          >
+            <svg class="icon" aria-hidden="true">
+              <use href="icons/ui.svg#Cancel01Icon"></use>
+            </svg>
+          </button>
+        </header>
+        <p id="file-status" role="status"></p>
+        <div id="file-body" class="prose" tabindex="0"></div>
+      </dialog>
       <dialog id="prompt-dialog" aria-labelledby="prompt-title">
         <header>
           <div>

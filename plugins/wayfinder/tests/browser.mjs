@@ -124,9 +124,17 @@ try {
       html: `<h1>${t.title}</h1><h2>Question</h2><p>What is the smallest interaction that makes the next step clear?</p><h2>Done when</h2><ul><li>One deliberate action starts the right agent.</li><li>The operator can inspect the exact prompt.</li><li>The map remains useful without a configured provider.</li></ul>`,
       answer_html: "<p>Keep the next step visible.</p>",
       claimed_by: t.state === "Claimed" ? "test-session" : "",
-      assets: [],
+      assets: t.number === 3 ? ["spec.md", "run.log"] : [],
       warnings: [],
     }));
+    tickets[2].html +=
+      '<p><a href="../assets/spec.md">Spec</a> <a href="https://example.com/a.md">Web</a></p>';
+    // Project files behind the Markdown window, by path.
+    const filler = "<p>Filler.</p>".repeat(80);
+    window.files = {
+      "assets/spec.md": `<h1>Spec</h1><p><a href="research.md#section-two">Research</a> <a href="#launcher">Jump</a> <a href="gone.md">Gone</a> <a href="run.log">Log</a></p>${filler}<h2 id="section-launcher">Launcher</h2>${filler}<p><a id="late" href="research.md">Late link</a></p>`,
+      "assets/research.md": `<h1>Research</h1>${filler}<h2 id="section-section-two">Section two</h2>${filler}`,
+    };
     window.fixture = {
       space: "Observatory",
       folder: "/fixture",
@@ -165,6 +173,12 @@ try {
         window.calls.push({ action, options });
         if (action === "wayfinder.snapshot")
           return structuredClone(window.fixture);
+        if (action === "wayfinder.read") {
+          const name = options.target?.split("#")[0].split("/").at(-1);
+          const path = name ? `assets/${name}` : options.from;
+          if (!window.files[path]) throw new Error("No such file.");
+          return { path, html: window.files[path] };
+        }
         if (action === "wayfinder.preview")
           return {
             preview: ++window.previewId,
@@ -411,6 +425,115 @@ try {
     await page.evaluate(() => window.calls.at(-1).options.provider),
     "agent",
   );
+  // Markdown links open in the window; everything else still goes to the system.
+  const last = (action) =>
+    page.evaluate(
+      (a) => window.calls.filter((c) => c.action === a).at(-1)?.options,
+      `wayfinder.${action}`,
+    );
+  const fileTitle = () => page.locator("#file-title").textContent();
+  const scrollTop = () =>
+    page.evaluate(() => document.querySelector("#file-body").scrollTop);
+  await page.click(".asset-link:has-text('run.log')");
+  assert.equal((await last("open")).target, "run.log");
+  await page.click("#body a:has-text('Web')");
+  assert.equal((await last("open")).target, "https://example.com/a.md");
+  assert.equal(await page.locator("#file-dialog").isVisible(), false);
+  await page.click("#body a:has-text('Spec')");
+  await page.waitForSelector("#file-dialog[open]");
+  assert.deepEqual(await last("read"), {
+    slug: "observatory", ticket: 3, from: null, target: "../assets/spec.md",
+  });
+  await page.keyboard.press("Escape");
+  assert.equal(await page.locator("#file-dialog").isVisible(), false);
+  assert.equal(await page.locator("#detail").isVisible(), true);
+  await page.click(".asset-link:has-text('spec.md')");
+  await page.waitForSelector("#file-dialog[open]");
+  assert.equal(await fileTitle(), "spec.md");
+  assert.equal(await page.locator("#file-back").isVisible(), false);
+  if (process.env.SCREENSHOT_DIR)
+    await page.screenshot({
+      path: `${process.env.SCREENSHOT_DIR}/wayfinder-file.png`,
+    });
+  // Section links, including one named like a pane control.
+  await page.click("#file-body a:has-text('Jump')");
+  assert.ok((await scrollTop()) > 500);
+  // Following a link and going back keeps the reading position.
+  await page.locator("#late").scrollIntoViewIfNeeded();
+  const reading = await scrollTop();
+  await page.click("#late");
+  await page.waitForFunction(
+    () => document.querySelector("#file-title").textContent === "research.md",
+  );
+  assert.equal((await last("read")).from, "assets/spec.md");
+  assert.equal(await scrollTop(), 0);
+  await page.click("#file-back");
+  assert.equal(await fileTitle(), "spec.md");
+  assert.equal(await scrollTop(), reading);
+  assert.equal(await page.locator("#file-back").isVisible(), false);
+  await page.evaluate(
+    () => (document.querySelector("#file-body").scrollTop = 0),
+  );
+  await page.click("#file-body a:has-text('Research')");
+  await page.waitForFunction(
+    () => document.querySelector("#file-title").textContent === "research.md",
+  );
+  assert.ok((await scrollTop()) > 500, "Opens at the linked section");
+  await page.click("#file-open");
+  assert.deepEqual(await last("open"), {
+    slug: "observatory", ticket: 3, from: "assets/research.md", target: null,
+  });
+  await page.click("#file-back");
+  await page.click("#file-body a:has-text('Gone')");
+  await page.waitForFunction(() =>
+    document.querySelector("#file-status").textContent.includes("No such file"),
+  );
+  await page.click("#file-body a:has-text('Log')");
+  assert.equal((await last("open")).from, "assets/spec.md");
+  // The open file follows the disk: untouched when equal, in place when changed.
+  await page.evaluate(() => {
+    document.querySelector("#file-body h1").dataset.kept = "yes";
+    document.querySelector("#file-body").scrollTop = 300;
+  });
+  await page.waitForTimeout(2100);
+  assert.equal(await page.locator("#file-body h1[data-kept]").count(), 1);
+  await page.evaluate(() => {
+    window.savedFile = window.files["assets/spec.md"];
+    window.files["assets/spec.md"] = window.savedFile.replace(
+      "<h1>Spec</h1>",
+      "<h1>Edited spec</h1>",
+    );
+  });
+  await page.waitForFunction(
+    () =>
+      document.querySelector("#file-body h1").textContent === "Edited spec",
+  );
+  assert.equal(await scrollTop(), 300);
+  await page.evaluate(() => delete window.files["assets/spec.md"]);
+  await page.waitForFunction(() =>
+    document
+      .querySelector("#file-status")
+      .textContent.includes("No longer updating"),
+  );
+  assert.equal(
+    await page.locator("#file-body h1").textContent(),
+    "Edited spec",
+  );
+  await page.evaluate(
+    () => (window.files["assets/spec.md"] = window.savedFile),
+  );
+  await page.waitForFunction(
+    () => document.querySelector("#file-status").textContent === "",
+  );
+  await page.setViewportSize({ width: 390, height: 700 });
+  const fileBox = await page.locator("#file-dialog").boundingBox();
+  assert.ok(fileBox.x >= 0 && fileBox.x + fileBox.width <= 390);
+  assert.ok(fileBox.height <= 700);
+  await page.setViewportSize({ width: 1200, height: 800 });
+  await page.click("#close-file");
+  assert.equal(await page.locator("#file-dialog").isVisible(), false);
+  assert.equal(await page.locator("#detail").isVisible(), true);
+  await settled();
   // Camera/layout preserve star locations and operator input on status-only refreshes.
   const stable = await page.evaluate(() => ({
     points: window.island.positions(),
@@ -572,7 +695,7 @@ try {
   );
   assert.deepEqual(errors, []);
   console.log(
-    "Web smoke passed: picker/back, camera easing and memory, anchored pinch (wheel/WebKit), world fog, selection centering, both resize seams, responsive layouts, reduced motion, preview/launch, claim release/cancel/conflicts, setup, empty space.",
+    "Web smoke passed: picker/back, camera easing and memory, anchored pinch (wheel/WebKit), world fog, selection centering, both resize seams, responsive layouts, reduced motion, preview/launch, claim release/cancel/conflicts, setup, Markdown window, empty space.",
   );
 } finally {
   await browser.close();

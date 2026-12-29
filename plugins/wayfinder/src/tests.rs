@@ -336,12 +336,12 @@ fn links_can_open_only_http_or_files_inside_this_space() {
     let root = fixture();
     let base = root.path().join(".plan/maps/design/map.md");
     assert!(
-        open_target(root.path(), &base, Some("tickets/01-question.md"))
+        open_target(root.path(), &base, None, Some("tickets/01-question.md"))
             .unwrap()
             .starts_with("file:")
     );
     assert_eq!(
-        open_target(root.path(), &base, Some("https://example.com/path")).unwrap(),
+        open_target(root.path(), &base, None, Some("https://example.com/path")).unwrap(),
         "https://example.com/path"
     );
     for target in [
@@ -350,11 +350,133 @@ fn links_can_open_only_http_or_files_inside_this_space() {
         "//example.com",
         "../../../../../../etc/passwd",
     ] {
-        assert!(open_target(root.path(), &base, Some(target)).is_err());
+        assert!(open_target(root.path(), &base, None, Some(target)).is_err());
     }
     let outside = tempfile::NamedTempFile::new().unwrap();
     std::os::unix::fs::symlink(outside.path(), base.parent().unwrap().join("escape")).unwrap();
-    assert!(open_target(root.path(), &base, Some("escape")).is_err());
+    assert!(open_target(root.path(), &base, None, Some("escape")).is_err());
+}
+
+#[gpui::test]
+async fn listed_assets_open_from_the_maps_assets_folder(cx: &mut TestAppContext) {
+    let root = fixture();
+    let dir = root.path().join(".plan/maps/design");
+    fs::create_dir_all(dir.join("assets")).unwrap();
+    for file in ["assets/spec.md", "assets/both.md", "tickets/both.md", "tickets/notes.md"] {
+        fs::write(dir.join(file), "# File\n").unwrap();
+    }
+    let ticket = dir.join("tickets/01-question.md");
+    let source = fs::read_to_string(&ticket).unwrap();
+    fs::write(
+        &ticket,
+        source.replace(
+            "blocked_by: []",
+            "blocked_by: []\nassets: [spec.md, ../assets/spec.md, both.md, notes.md, gone.md]",
+        ),
+    )
+    .unwrap();
+    let mut bridge = Bridge::new(context(root.path(), |_| Ok(())));
+    let window = window(cx);
+    let app = cx.clone();
+    let cx = &mut cx.to_async();
+    let open = |target: &str| Action::Open { link: link(None, Some(target)) };
+    for (target, file) in [
+        ("spec.md", "assets/spec.md"),
+        ("../assets/spec.md", "assets/spec.md"),
+        ("both.md", "assets/both.md"),
+        ("notes.md", "tickets/notes.md"),
+    ] {
+        bridge.handle(open(target), "document", window, || true, cx).await.unwrap();
+        let opened = app.opened_url().unwrap();
+        assert!(opened.ends_with(&format!("/design/{file}")), "{target} opened {opened}");
+    }
+    // A link in the ticket's text keeps resolving from the ticket's own folder.
+    for target in ["gone.md", "assets/spec.md"] {
+        assert!(bridge.handle(open(target), "document", window, || true, cx).await.is_err());
+    }
+}
+
+fn link(from: Option<&str>, target: Option<&str>) -> Link {
+    Link {
+        slug: "design".into(),
+        ticket: Some(1),
+        from: from.map(Into::into),
+        target: target.map(Into::into),
+    }
+}
+
+#[gpui::test]
+async fn markdown_files_are_read_only_from_inside_this_space(cx: &mut TestAppContext) {
+    let root = fixture();
+    let dir = root.path().join(".plan/maps/design");
+    let assets = dir.join("assets");
+    fs::create_dir_all(assets.join("folder.md")).unwrap();
+    let ticket = dir.join("tickets/01-question.md");
+    let source = fs::read_to_string(&ticket).unwrap();
+    fs::write(&ticket, source.replace("blocked_by: []", "blocked_by: []\nassets: [spec.md]"))
+        .unwrap();
+    fs::write(assets.join("spec.md"), "# Spec\n").unwrap();
+    fs::write(assets.join("Notes.MARKDOWN"), "# Notes\n").unwrap();
+    fs::write(assets.join("run.log"), "log").unwrap();
+    fs::write(assets.join("binary.md"), [0xff, 0xfe]).unwrap();
+    fs::write(assets.join("large.md"), "a".repeat(2 * 1024 * 1024 + 1)).unwrap();
+    let outside = tempfile::Builder::new().suffix(".md").tempfile().unwrap();
+    std::os::unix::fs::symlink(outside.path(), assets.join("escape.md")).unwrap();
+    let mut bridge = Bridge::new(context(root.path(), |_| Ok(())));
+    let window = window(cx);
+    let app = cx.clone();
+    let cx = &mut cx.to_async();
+    let spec = ".plan/maps/design/assets/spec.md";
+    let ticket = ".plan/maps/design/tickets/01-question.md";
+    for (from, target, path) in [
+        (None, Some("spec.md"), spec),
+        (None, Some("../assets/spec.md#part"), spec),
+        (None, None, ticket),
+        (Some(spec), None, spec),
+        (Some(spec), Some("Notes.MARKDOWN"), ".plan/maps/design/assets/Notes.MARKDOWN"),
+        (Some(spec), Some("../tickets/01-question.md"), ticket),
+    ] {
+        let read = Action::Read { link: link(from, target) };
+        let file = bridge.handle(read, "document", window, || true, cx).await.unwrap();
+        assert_eq!(file["path"], path);
+        assert!(file["html"].as_str().unwrap().contains("<h1 id="));
+    }
+    let long_escape =
+        "../".repeat(30) + outside.path().strip_prefix("/").unwrap().to_str().unwrap();
+    for (from, target) in [
+        (Some(spec), Some("run.log")),
+        (Some(spec), Some("binary.md")),
+        (Some(spec), Some("large.md")),
+        (Some(spec), Some("folder.md")),
+        (Some(spec), Some("escape.md")),
+        (Some(spec), Some("gone.md")),
+        (Some(spec), Some(long_escape.as_str())),
+        (Some(outside.path().to_str().unwrap()), None),
+    ] {
+        let read = Action::Read { link: link(from, target) };
+        assert!(
+            bridge.handle(read, "document", window, || true, cx).await.is_err(),
+            "{from:?} {target:?}"
+        );
+    }
+    let open = Action::Open { link: link(Some(spec), None) };
+    bridge.handle(open, "document", window, || true, cx).await.unwrap();
+    assert!(app.opened_url().unwrap().ends_with("/assets/spec.md"));
+}
+
+#[test]
+fn documents_show_frontmatter_as_code_and_anchor_their_headings() {
+    let html = document(
+        "---\ntype: task\n---\n# Launcher\n\n## 1. What's `new`?\n\n## Größe\n\n## Größe\n\n<script>x</script>\n",
+    );
+    assert!(html.starts_with("<pre><code class=\"language-yaml\">type: task</code></pre>"));
+    for id in ["launcher", "1-whats-new", "größe", "größe-1"] {
+        assert!(html.contains(&format!("id=\"section-{id}\"")), "{id} in {html}");
+    }
+    assert!(!html.contains("<script>"));
+    // A leading rule is not frontmatter, and nothing after it may disappear.
+    let html = document("---\n\nIntro\n\n---\n\nBody\n");
+    assert!(html.contains("<hr />") && html.contains("Intro") && html.contains("Body"));
 }
 
 #[test]

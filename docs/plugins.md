@@ -431,7 +431,8 @@ All actions use the existing ordered queue and document-scoped replies.
 | `wayfinder.launch` | `{ preview: number, agent: string }` | `{ session: string }` |
 | `wayfinder.release` | `{ slug: string, ticket: number, session: string }` | `true` |
 | `wayfinder.focus` | `{ slug: string, ticket: number }` | `true` |
-| `wayfinder.open` | `{ slug: string, ticket?: number, target?: string }` | `true` |
+| `wayfinder.open` | `{ slug: string, ticket?: number, from?: string, target?: string }` | `true` |
+| `wayfinder.read` | `{ slug: string, ticket?: number, from?: string, target?: string }` | `{ path: string, html: string }` |
 | `wayfinder.settings` | `{ provider: "agent" \| "skills" }` | `true` |
 
 Preview requires an existing map slug and a ready ticket.
@@ -441,6 +442,12 @@ one-shot, document-bound and replaced by the next preview. Launch rechecks the
 source content and on-disk map, prepares a real terminal, writes its claim, then
 delivers adapter-correct input. Closing or navigating before delivery cancels the
 launch and releases its own claim. An already delivered launch is not terminated.
+
+Open hands a file or HTTP(S) link to the system; read returns a Markdown file
+(`.md` or `.markdown`, UTF-8, up to 2 MiB) as safe HTML with its project path.
+Both resolve `target` from the document at the project path `from`, else the
+ticket, else the map, and name that file itself without a `target`. Files must
+be inside the space. Heading IDs are GitHub's anchors prefixed with `section-`.
 
 Release must supply the current claim's session ID; it never stops the terminal.
 The UI asks for a second confirmation. Open without a target opens the map/ticket

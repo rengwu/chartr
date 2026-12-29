@@ -182,7 +182,7 @@ pub fn discover(root: &Path) -> Result<Vec<Map>> {
     Ok(maps)
 }
 
-fn read_contained(root: &Path, path: &Path) -> Result<String> {
+pub fn read_contained(root: &Path, path: &Path) -> Result<String> {
     let path = path.canonicalize()?;
     if !path.starts_with(root) {
         bail!("Path leaves this space.");

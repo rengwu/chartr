@@ -20,6 +20,7 @@ const state = {
   refreshing: false,
   preview: null,
   release: null,
+  files: [], // Visited in the Markdown window; the last one is on screen.
   dock: null,
   pane: { right: 0, bottom: 0 },
 };
@@ -388,16 +389,86 @@ async function refresh() {
     state.refreshing = false;
   }
 }
-async function openFile(target = null) {
+const isMarkdown = (target) =>
+  /^(?![a-z][a-z\d+.-]*:)[^#]*\.(md|markdown)(#|$)/i.test(target);
+/// `from` is the project path of the document holding the link, if not the ticket or map.
+async function openFile(target = null, from = null) {
+  const link = {
+    slug: state.slug,
+    ticket: ticket()?.number ?? null,
+    from,
+    target,
+  };
   try {
-    await invoke("open", {
-      slug: state.slug,
-      ticket: ticket()?.number ?? null,
-      target,
-    });
+    if (!target || !isMarkdown(target)) {
+      await invoke("open", link);
+      return;
+    }
+    const file = await invoke("read", link);
+    const current = state.files.at(-1);
+    // Another file was opened or closed while this one loaded.
+    if ((current?.path ?? null) !== from) return;
+    if (current) current.scroll = $("file-body").scrollTop;
+    state.files.push({ ...file, scroll: 0 });
+    showFile(target.split("#")[1]);
   } catch (error) {
-    notice(error.message);
+    // The notice sits behind an open window.
+    if ($("file-dialog").open) $("file-status").textContent = error.message;
+    else notice(error.message);
   }
+}
+function showFile(section) {
+  const file = state.files.at(-1);
+  $("file-title").textContent = file.path.split("/").at(-1);
+  $("file-title").title = file.path;
+  $("file-back").hidden = state.files.length < 2;
+  $("file-status").textContent = "";
+  $("file-body").innerHTML = file.html;
+  if (!$("file-dialog").open) $("file-dialog").showModal();
+  $("file-body").focus({ preventScroll: true });
+  $("file-body").scrollTop = file.scroll;
+  if (section) jumpTo(section);
+}
+function jumpTo(section) {
+  try {
+    section = decodeURIComponent(section);
+  } catch {
+    // Not percent-encoded: use it as written.
+  }
+  document
+    .getElementById(`section-${section.toLowerCase()}`)
+    ?.scrollIntoView({ block: "start" });
+}
+async function refreshFile() {
+  const file = state.files.at(-1);
+  if (!file || file.refreshing) return;
+  file.refreshing = true;
+  try {
+    const { html } = await invoke("read", { slug: state.slug, from: file.path });
+    if (state.files.at(-1) !== file) return;
+    if (file.failed) $("file-status").textContent = "";
+    file.failed = false;
+    if (html === file.html) return;
+    file.html = html;
+    const { scrollTop } = $("file-body");
+    $("file-body").innerHTML = html;
+    $("file-body").scrollTop = scrollTop;
+  } catch (error) {
+    if (state.files.at(-1) !== file) return;
+    file.failed = true;
+    $("file-status").textContent = `No longer updating: ${error.message}`;
+  } finally {
+    file.refreshing = false;
+  }
+}
+function followLink(e, from = null) {
+  const link = e.target.closest("a");
+  if (!link) return;
+  e.preventDefault();
+  const target = link.getAttribute("href");
+  if (!target) return;
+  if (!target.startsWith("#")) openFile(target, from);
+  else if (from) jumpTo(target.slice(1));
 }
 async function setup(provider) {
   try {
@@ -418,12 +489,19 @@ $("notice").querySelector("button").onclick = () => notice(null);
 $("open-file").onclick = () => openFile();
 $("agent-setup").onclick = () => setup("agent");
 $("skill-setup").onclick = () => setup("skills");
-$("body").addEventListener("click", (e) => {
-  const link = e.target.closest("a");
-  if (!link) return;
-  e.preventDefault();
-  const target = link.getAttribute("href");
-  if (target && !target.startsWith("#")) openFile(target);
+$("body").addEventListener("click", (e) => followLink(e));
+$("file-body").addEventListener("click", (e) =>
+  followLink(e, state.files.at(-1).path),
+);
+$("file-open").onclick = () => openFile(null, state.files.at(-1).path);
+$("file-back").onclick = () => {
+  state.files.pop();
+  showFile();
+};
+$("close-file").onclick = () => $("file-dialog").close();
+$("file-dialog").addEventListener("close", () => {
+  state.files = [];
+  $("file-body").replaceChildren();
 });
 document.addEventListener("keydown", (e) => {
   if (e.key === "Escape" && !document.querySelector("dialog[open]")) {
@@ -546,6 +624,8 @@ window.addEventListener("pagehide", () => stars.destroy(), { once: true });
 if (window.chartr) {
   refresh();
   setInterval(() => {
-    if (!document.hidden) refresh();
+    if (document.hidden) return;
+    refresh();
+    refreshFile();
   }, 2000);
 } else notice("Open this plugin in chartr to connect to the current space.");
